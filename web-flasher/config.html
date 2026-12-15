@@ -703,6 +703,16 @@
                 </div>
                 <div class="log-terminal" id="log-terminal">正在加载运行日志...</div>
             </div>
+            <div class="card">
+                <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                    <span>USB 黑匣子 <span id="blackbox-status" style="font-size: 12px; color: var(--text-muted);"></span></span>
+                    <div style="display: flex; gap: 8px;">
+                        <button class="btn btn-outline" id="blackbox-toggle" disabled onclick="refreshBlackbox(false, !s_blackboxEnabled)">启用</button>
+                        <button class="btn btn-outline" onclick="refreshBlackbox(true)">读取记录</button>
+                    </div>
+                </div>
+                <pre class="log-terminal" id="blackbox-records" style="height: auto; max-height: 360px;" hidden></pre>
+            </div>
         </div>
 
         <!-- TAB 4: Configuration Management -->
@@ -1803,6 +1813,7 @@
                 refreshBleInfo();
             } else if (id === 'tab-logs') {
                 refreshLogs();
+                refreshBlackbox();
             }
         }
 
@@ -3632,6 +3643,47 @@
                     }
                 }
             } catch(e){}
+        }
+
+        let s_blackboxEnabled = false;
+        let s_blackboxBusy = false;
+
+        async function refreshBlackbox(showRecords = false, enabled) {
+            if (s_blackboxBusy) return;
+            s_blackboxBusy = true;
+            const toggle = document.getElementById('blackbox-toggle');
+            const status = document.getElementById('blackbox-status');
+            const records = document.getElementById('blackbox-records');
+            toggle.disabled = true;
+            try {
+                const res = await fetch('/api/logs/blackbox', typeof enabled === 'boolean' ? {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled })
+                } : undefined);
+                const data = await res.json();
+                if (typeof data.enabled !== 'boolean') {
+                    status.textContent = res.status === 404 ? '升级固件后可用' : '读取失败，请检查连接';
+                    return;
+                }
+                const labels = {
+                    disabled: '已关闭', waiting_usb: '等待 USB 连接', recording: '正在记录',
+                    preserved: '已保留旧记录，等待首包语音发出', unavailable: '存储不可用'
+                };
+                status.textContent = data.error ? '存储操作失败' : (labels[data.mode] || '');
+                s_blackboxEnabled = data.enabled;
+                toggle.textContent = data.enabled ? '停用' : '启用';
+                toggle.disabled = false;
+                if (showRecords || !records.hidden) {
+                    records.hidden = false;
+                    const empty = '暂无记录';
+                    records.textContent = '滚动日志（rolling.log）\n' + (data.rolling || empty) +
+                        '\n\n主动断开（active-detach.log）\n' + (data.active_detach || empty);
+                }
+            } catch (e) {
+                status.textContent = '读取失败，请检查连接';
+            } finally {
+                s_blackboxBusy = false;
+            }
         }
 
         async function clearLogs() {

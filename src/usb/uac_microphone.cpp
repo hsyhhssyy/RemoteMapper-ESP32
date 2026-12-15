@@ -3,12 +3,14 @@
 #include "led_indicator.h"
 #include "audio/audio_pipeline.h"
 #include "log/app_log.h"
+#include "log/usb_blackbox.h"
 #include "tusb.h"
 #include "device/dcd.h"
 #include "device/usbd_pvt.h"
 #include "esp_timer.h"
 #include "soc/usb_reg.h"
 #include "soc/usb_struct.h"
+#include <algorithm>
 
 #define UAC_DESC_TOTAL_LEN  108
 
@@ -29,6 +31,7 @@ static DRAM_ATTR int16_t s_tx_buf[32];
 static volatile uint32_t s_xfer_cb_count = 0;
 static bool              s_uac_ep_opened = false;
 static bool              s_uac_odd_frame = false;
+static bool              s_packet_has_voice = false;
 static volatile bool     s_watchdog_rearm_pending = false;
 static volatile uint32_t s_watchdog_xfer_count = 0;
 
@@ -53,11 +56,14 @@ static bool uac_queue_packet(uint8_t rhport, bool with_audio) {
     ep.diepctl = (ep.diepctl & ~(USB_DI_SETD0PID1_M | USB_DI_SETD1PID1_M)) |
                  (s_uac_odd_frame ? USB_DI_SETD1PID1_M : USB_DI_SETD0PID1_M);
     memset(s_tx_buf, 0, sizeof(s_tx_buf));
+    bool has_voice = false;
     if (with_audio && !s_mic_mute) {
         const size_t sample_count = sizeof(s_tx_buf) / sizeof(s_tx_buf[0]);
         audio_pipeline_read_for_usb(&g_audio_pipeline, s_tx_buf, sample_count);
+        has_voice = std::any_of(s_tx_buf, s_tx_buf + sample_count, [](int16_t sample) { return sample != 0; });
     }
     if (!usbd_edpt_xfer(rhport, ep_addr, (uint8_t*)s_tx_buf, sizeof(s_tx_buf))) return false;
+    s_packet_has_voice = has_voice;
     return true;
 }
 
@@ -196,6 +202,7 @@ static void uac_driver_reset(uint8_t rhport) {
     s_xfer_cb_count = 0;
     s_uac_ep_opened = false;
     s_uac_odd_frame = false;
+    s_packet_has_voice = false;
     s_watchdog_rearm_pending = false;
     app_log("UAC", "USB Bus Reset detected -> UAC state reset");
 }
@@ -295,6 +302,8 @@ static bool uac_driver_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                                  xfer_result_t result, uint32_t xferred_bytes) {
     if (ep_addr != (uint8_t)(s_uac_ep_in | 0x80)) return true;
     const bool sent = result == XFER_RESULT_SUCCESS && xferred_bytes != 0;
+    if (sent && s_packet_has_voice) usb_blackbox_voice_sent();
+    s_packet_has_voice = false;
     if (sent && ++s_xfer_cb_count % 1000 == 0) {
         app_log("UAC", "USB TX alive: streaming=%d, ringbuf avail: %d, mute: %u",
                 s_uac_streaming, audio_ring_buffer_available_read(&g_audio_pipeline.ring_buf), s_mic_mute);

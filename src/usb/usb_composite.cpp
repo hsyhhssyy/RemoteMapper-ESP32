@@ -2,6 +2,7 @@
 #include "uac_microphone.h"
 #include "audio/audio_pipeline.h"
 #include "log/app_log.h"
+#include "log/usb_blackbox.h"
 #include "led_indicator.h"
 #include <Arduino.h>
 #include "USB.h"
@@ -11,6 +12,8 @@
 #include "tusb.h"
 #include "esp32-hal-tinyusb.h"
 #include "esp_system.h"
+#include <atomic>
+#include <freertos/queue.h>
 
 #if !ARDUINO_USB_CDC_ON_BOOT
 USBCDC USBSerial;
@@ -29,11 +32,68 @@ static bool                  s_hw_sleep_detected    = false;
 static uint32_t              s_hw_sleep_start_ms    = 0;
 static uint32_t              s_hw_wake_ms           = 0;
 static bool                  s_wake_reconnect_done  = false;
-static bool                  s_usb_suspended_seen   = false;
+static std::atomic<bool>     s_usb_suspended_seen{false};
 static uint16_t              s_last_soffn           = 0;
 static uint32_t              s_last_soffn_change_ms = 0;
 static uint32_t              s_boot_grace_until_ms  = 0;
 static uint32_t              s_voice_press_ms       = 0;
+
+enum class UsbLogType : uint8_t {
+    Mounted, Unmounted, Suspended, Resumed, CdcLineState, CdcLineCoding
+};
+
+struct UsbLogEvent {
+    UsbLogType type;
+    uint32_t value;
+    uint32_t at_ms;
+};
+
+static constexpr size_t USB_LOG_QUEUE_SIZE = 16;
+static StaticQueue_t s_usb_log_queue_storage;
+static uint8_t s_usb_log_messages[USB_LOG_QUEUE_SIZE * sizeof(UsbLogEvent)];
+static QueueHandle_t s_usb_log_queue = nullptr;
+
+// The Arduino USB event task has a 2 KiB stack. Keep formatting and I/O on loopTask.
+static void queue_usb_log(UsbLogType type, uint32_t value = 0) {
+    const UsbLogEvent event{type, value, millis()};
+    xQueueSend(s_usb_log_queue, &event, 0);
+}
+
+static void process_usb_logs() {
+    UsbLogEvent event;
+    for (size_t i = 0; i < USB_LOG_QUEUE_SIZE && xQueueReceive(s_usb_log_queue, &event, 0); ++i) {
+        switch (event.type) {
+            case UsbLogType::Mounted:
+                app_log("USB", "USB Started / Mounted");
+                break;
+            case UsbLogType::Unmounted:
+                app_log("USB", "USB Stopped / Bus Reset");
+                break;
+            case UsbLogType::Suspended:
+                app_log("USB", "USB Suspend Event (PC Sleep/Standby)");
+                break;
+            case UsbLogType::Resumed:
+                app_log("USB", "USB Resume Event (PC Woke up)");
+                break;
+            case UsbLogType::CdcLineState: {
+                char line[96];
+                snprintf(line, sizeof(line), "[%lu ms] [USB_CDC] DTR=%u RTS=%u",
+                         static_cast<unsigned long>(event.at_ms),
+                         static_cast<unsigned>(event.value & 1),
+                         static_cast<unsigned>((event.value >> 1) & 1));
+                usb_blackbox_capture_line(line);
+                break;
+            }
+            case UsbLogType::CdcLineCoding: {
+                char line[96];
+                snprintf(line, sizeof(line), "[%lu ms] [USB_CDC] baud=%lu",
+                         static_cast<unsigned long>(event.at_ms), static_cast<unsigned long>(event.value));
+                usb_blackbox_capture_line(line);
+                break;
+            }
+        }
+    }
+}
 
 static void clear_non_uac_in_stalls(void) {
     uint8_t uac_ep = uac_microphone_get_ep_in();
@@ -47,6 +107,8 @@ static void clear_non_uac_in_stalls(void) {
 extern "C" {
 
 void usb_composite_init(void) {
+    s_usb_log_queue = xQueueCreateStatic(USB_LOG_QUEUE_SIZE, sizeof(UsbLogEvent),
+                                        s_usb_log_messages, &s_usb_log_queue_storage);
     USB.VID(0x303A);
     USB.PID(0x8089);
     USB.productName("RemoteMapper Audio & Remote Bridge");
@@ -57,25 +119,34 @@ void usb_composite_init(void) {
     USB.usbProtocol(0x01); // MISC_PROTOCOL_IAD
     USB.usbAttributes(TUSB_DESC_CONFIG_ATT_SELF_POWERED | TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
 
-    USB.onEvent([](void* arg, esp_event_base_t base, int32_t id, void* data) {
+    USB.onEvent([](void*, esp_event_base_t, int32_t id, void*) {
         if (id == ARDUINO_USB_SUSPEND_EVENT) {
-            s_usb_suspended_seen = true;
-            app_log("USB", "USB Suspend Event (PC Sleep/Standby)");
+            s_usb_suspended_seen.store(true);
+            queue_usb_log(UsbLogType::Suspended);
         } else if (id == ARDUINO_USB_RESUME_EVENT) {
-            app_log("USB", "USB Resume Event (PC Woke up)");
+            queue_usb_log(UsbLogType::Resumed);
             clear_non_uac_in_stalls();
             s_keyboard.releaseAll();
             s_consumer.release();
         } else if (id == ARDUINO_USB_STARTED_EVENT) {
-            s_usb_suspended_seen = false;
-            app_log("USB", "USB Started / Mounted");
+            s_usb_suspended_seen.store(false);
+            queue_usb_log(UsbLogType::Mounted);
         } else if (id == ARDUINO_USB_STOPPED_EVENT) {
-            app_log("USB", "USB Stopped / Bus Reset");
+            queue_usb_log(UsbLogType::Unmounted);
         }
     });
 
 #if !ARDUINO_USB_CDC_ON_BOOT
     USBSerial.enableReboot(false);
+    USBSerial.onEvent(ARDUINO_USB_CDC_LINE_STATE_EVENT, [](void*, esp_event_base_t, int32_t, void* data) {
+        const auto& state = static_cast<const arduino_usb_cdc_event_data_t*>(data)->line_state;
+        queue_usb_log(UsbLogType::CdcLineState, static_cast<uint32_t>(state.dtr) |
+                                              (static_cast<uint32_t>(state.rts) << 1));
+    });
+    USBSerial.onEvent(ARDUINO_USB_CDC_LINE_CODING_EVENT, [](void*, esp_event_base_t, int32_t, void* data) {
+        const auto& coding = static_cast<const arduino_usb_cdc_event_data_t*>(data)->line_coding;
+        queue_usb_log(UsbLogType::CdcLineCoding, coding.bit_rate);
+    });
     USBSerial.begin();
 #endif
 
@@ -89,6 +160,8 @@ void usb_composite_init(void) {
 
 void usb_composite_task(void) {
     uac_microphone_task();
+    usb_blackbox_task(tud_mounted());
+    process_usb_logs();
 
     uint32_t now = millis();
     if (s_boot_grace_until_ms == 0) {
@@ -129,7 +202,7 @@ void usb_composite_task(void) {
             s_keyboard.releaseAll();
             s_consumer.release();
             app_log("USB_HW", "PC Wake/Boot Detected (SOF resumed, mounted=%d, susp_seen=%d)",
-                    tud_mounted() ? 1 : 0, s_usb_suspended_seen ? 1 : 0);
+                    tud_mounted() ? 1 : 0, s_usb_suspended_seen.load() ? 1 : 0);
         }
 
         // Wait 2.5s after SOF resumes (allows BIOS POST -> OS USB handoff to settle).
@@ -137,6 +210,7 @@ void usb_composite_task(void) {
         // a full PERIPH_USB_MODULE reset; cleanly detach PHY pull-up and restart the chip.
         if (now - s_hw_sleep_start_ms >= 2000 && !s_wake_reconnect_done && (now - s_hw_wake_ms >= 2500)) {
             app_log("USB_HW", "PC Wake/Boot settled after >=2s sleep -> clean USB detach & esp_restart()");
+            usb_blackbox_before_detach(s_hw_wake_ms - s_hw_sleep_start_ms, now - s_hw_wake_ms);
             s_wake_reconnect_done = true;
             s_hw_sleep_detected = false;
             s_hw_wake_ms = 0;

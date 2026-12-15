@@ -2,6 +2,7 @@
 #include "app_config.h"
 #include "version.h"
 #include "log/app_log.h"
+#include "log/usb_blackbox.h"
 #include "wifi/wifi_manager.h"
 #include "web/web_server.h"
 #include "audio/audio_pipeline.h"
@@ -41,6 +42,7 @@ void setup() {
 
     // 1. Initialize Log System first
     app_log_init();
+    usb_blackbox_init();
     
     // 1.5. Initialize LED Indicator
     led_indicator_init();

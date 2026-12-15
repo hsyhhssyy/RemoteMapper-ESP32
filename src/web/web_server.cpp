@@ -118,7 +118,7 @@ void web_server_init(void) {
     s_server.on("/", HTTP_GET, handle_root);
 
     const char* get_routes[] = {
-        "/api/status", "/api/logs", "/api/wifi/scan", "/api/keymap",
+        "/api/status", "/api/logs", "/api/logs/blackbox", "/api/wifi/scan", "/api/keymap",
         "/api/keymap/telemetry", "/api/ble/scan", "/api/ble/info",
         "/api/nvs", "/api/power", "/api/ha", "/api/led",
         "/api/ota/status", "/api/config/export"
@@ -128,7 +128,7 @@ void web_server_init(void) {
     }
 
     const char* post_routes[] = {
-        "/api/logs/clear", "/api/wifi/config", "/api/wifi/ap",
+        "/api/logs/clear", "/api/logs/blackbox", "/api/wifi/config", "/api/wifi/ap",
         "/api/keymap/save", "/api/keymap/reset", "/api/wol/test",
         "/api/ha", "/api/led", "/api/ble/connect", "/api/ble/unpair",
         "/api/ble/reconnect", "/api/nvs/save", "/api/nvs/reset",

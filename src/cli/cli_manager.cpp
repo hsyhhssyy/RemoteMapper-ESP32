@@ -3,6 +3,7 @@
 #include "wifi/wifi_manager.h"
 #include "web/api_router.h"
 #include "log/app_log.h"
+#include "log/usb_blackbox.h"
 #include "ble/ble_remote_client.h"
 #include "audio/audio_pipeline.h"
 #include "keymap/key_state_machine.h"
@@ -324,6 +325,13 @@ static void handle_command(const String& line, CliPort port) {
     }
 
     if (head.equalsIgnoreCase("log")) {
+        const bool enable_box = tail.equalsIgnoreCase("blackbox on");
+        const bool disable_box = tail.equalsIgnoreCase("blackbox off");
+        if (enable_box || disable_box || tail.equalsIgnoreCase("blackbox")) {
+            if (enable_box || disable_box) usb_blackbox_set_enabled(enable_box);
+            cli_write_line(usb_blackbox_get_json(), port, false);
+            return;
+        }
         handle_log_command(tail);
         return;
     }
@@ -364,6 +372,7 @@ static void handle_command(const String& line, CliPort port) {
         cli_write_line("  wifi status   - Show Wi-Fi radio & connection status (JSON)");
         cli_write_line("  log on|off    - Mirror full logs to USB CDC (default: off)");
         cli_write_line("  log status    - Show CDC log mirror state (JSON)");
+        cli_write_line("  log blackbox [on|off] - Read or enable/disable persistent USB logs");
         cli_write_line("  help          - Show available commands");
     }
     else {

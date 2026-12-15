@@ -1,4 +1,5 @@
 #include "app_log.h"
+#include "usb_blackbox.h"
 #include <USBCDC.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -62,6 +63,9 @@ void app_log(const char* tag, const char* format, ...) {
 
     char full_line[LOG_LINE_MAX_LEN];
     snprintf(full_line, sizeof(full_line), "[%04u.%03u] [%s] %s", (unsigned int)sec, (unsigned int)ms, tag, msg_buf);
+    const bool uac_heartbeat = strcmp(tag, "UAC") == 0 &&
+                               strncmp(format, "USB TX alive:", sizeof("USB TX alive:") - 1) == 0;
+    if (!uac_heartbeat) usb_blackbox_capture_line(full_line);
 
     // 1. Output to Serial safely (if USB CDC is ready)
     if (Serial) {

@@ -1,5 +1,6 @@
 #include "api_router.h"
 #include "log/app_log.h"
+#include "log/usb_blackbox.h"
 #include "wifi/wifi_manager.h"
 #include "version.h"
 #include "ble/ble_remote_client.h"
@@ -90,6 +91,19 @@ ApiResponse api_dispatch(const String& method, const String& uri, const String& 
 
     if (path == "/api/logs" && is_get) {
         return make_json(200, app_log_get_json());
+    }
+
+    if (path == "/api/logs/blackbox" && (is_get || is_post)) {
+        if (is_post) {
+            JsonDocument config;
+            if (deserializeJson(config, body) || !config["enabled"].is<bool>()) {
+                return make_json(400, "{\"error\":\"expected_enabled_boolean\"}");
+            }
+            if (!usb_blackbox_set_enabled(config["enabled"].as<bool>())) {
+                return make_json(503, usb_blackbox_get_json());
+            }
+        }
+        return make_json(200, usb_blackbox_get_json());
     }
 
     if (path == "/api/logs/clear" && is_post) {
