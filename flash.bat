@@ -2,18 +2,25 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+:: Match build.bat so Python tools handle Chinese paths in the workspace
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
 :: Determine PlatformIO runner
-set "PIO=pio"
-where pio >nul 2>nul
-if %ERRORLEVEL% NEQ 0 (
+set "PIO="
+if exist "%~dp0.venv\Scripts\platformio.exe" set "PIO="%~dp0.venv\Scripts\platformio.exe""
+if not defined PIO (
+    where pio >nul 2>nul
+    if not errorlevel 1 set "PIO=pio"
+)
+if not defined PIO (
     where platformio >nul 2>nul
-    if %ERRORLEVEL% EQU 0 (
-        set "PIO=platformio"
-    ) else (
-        echo [INFO] PlatformIO CLI not found in PATH. Launching standalone flasher...
-        call "%~dp0RemoteMapper-Flasher\flash.bat"
-        exit /b %ERRORLEVEL%
-    )
+    if not errorlevel 1 set "PIO=platformio"
+)
+if not defined PIO (
+    echo [INFO] PlatformIO CLI not found. Launching standalone flasher...
+    call "%~dp0RemoteMapper-Flasher\flash.bat"
+    exit /b
 )
 
 :: Parse arguments
